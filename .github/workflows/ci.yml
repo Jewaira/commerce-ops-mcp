@@ -25,10 +25,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev,agent]"
+      - run: pip install -e ".[dev,agent,voice]"
       - name: Download the Olist data (checksum-verified) and load all 99,441 orders
         run: |
           python -m store.download --out data
           python -m store.load_olist --data data
-      - name: Tests (policy rules, MCP tools, refunds, concurrency, agent and privacy guard)
+      - name: Tests (policy, MCP tools, refunds, concurrency, agent, privacy guard, evals, voice)
         run: python -m pytest -q
