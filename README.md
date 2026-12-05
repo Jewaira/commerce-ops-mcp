@@ -1,6 +1,6 @@
 # commerce-ops-mcp
 
-**An MCP server that lets an AI agent handle e-commerce support safely:** it can look up orders, track shipments, check the refund policy and open tickets. It can also *request* refunds, but the policy limits are enforced in code and every refund waits for a human to approve it.
+**An AI support agent for an online store, and the MCP server it works through.** The agent looks up orders, tracks shipments, checks the refund policy and opens tickets. It can also *request* refunds, but the policy limits are enforced in code, every refund waits for a human to approve it, and the agent can only see the signed-in customer's own orders.
 
 [![CI](https://github.com/Jewaira/commerce-ops-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Jewaira/commerce-ops-mcp/actions/workflows/ci.yml)
 ![MCP](https://img.shields.io/badge/MCP_SDK-2.3-blue)
@@ -18,7 +18,11 @@ This project provides that connection layer as a [Model Context Protocol](https:
 ## Design
 
 ```
- MCP client / agent ──stdio──► commerce-ops-mcp ──► PostgreSQL
+ Customer ──► LangGraph agent (agent/)          any model: Claude, GPT, or local via Ollama
+               │  model ⇄ tools loop
+               │  CustomerScope guard: only this customer's orders and tickets
+               ▼
+ MCP client ──stdio──► commerce-ops-mcp ──► PostgreSQL
                                │                    ├── orders, items, payments, customers  (real Olist data, read-only)
                                │                    ├── tickets, ticket_notes
                                │                    ├── refunds          (agent can only insert 'pending')
@@ -50,7 +54,25 @@ Every tool carries MCP annotations (`read_only_hint`, `destructive_hint`), so cl
 - **Input validation before SQL.** Ids must be 32 hex characters, and all queries are parameterized.
 - **Full audit trail.** Every call is logged with its arguments and outcome: `ok`, `error`, or `blocked` by policy.
 
-## A real run
+## The agent
+
+`agent/` is a LangGraph agent that talks to one signed-in customer and uses the MCP tools above:
+
+- **Loop:** model → tool calls → results → model, until it answers (`agent/graph.py`).
+- **Any model, one setting:** `--model anthropic:claude-sonnet-5-5`, `openai:<model>`, or `ollama:qwen2.5:7b` to run free on your own machine (via LangChain's `init_chat_model`).
+- **Privacy guard in code (`agent/guard.py`).** The MCP server is a staff tool and can read any order, but a customer must only see their own. Before any tool runs, the guard checks that the order belongs to the signed-in customer, forces `find_customer_orders` to that customer, allows notes only on tickets opened in this conversation, and refuses tools that aren't on the list. A blocked call never reaches the server, and tests check the audit log to prove it.
+- **Behaviour rules in the prompt:** look up before answering, check the policy before promising money, confirm the amount with the customer before requesting a refund, never say a refund is paid while it's pending, reply in the customer's language.
+- **MCP 2.x bridge (`agent/mcp_bridge.py`).** The common LangChain MCP adapter only supports the 1.x SDK, so the agent turns MCP tools into LangChain tools with a small bridge on the 2.x client.
+
+```bash
+pip install -e ".[agent,providers]"
+export ANTHROPIC_API_KEY=...             # or OPENAI_API_KEY; nothing needed for Ollama
+python -m agent.chat --customer <customer_unique_id> --model anthropic:claude-sonnet-5-5
+```
+
+The tests drive the agent with a **scripted model** that makes exact tool calls, including the bad ones a real model could make (another customer's order, an approval tool, an over-limit refund). This checks the graph, the guard and the database results deterministically and without an API key. How often a *real* model handles support cases correctly is measured separately (see Roadmap).
+
+## A real run of the tools
 
 Order `ee64d42b…` from the dataset: health & beauty item, R$ 22.36 paid, estimated delivery 28 Jun 2018, still in transit.
 
@@ -78,10 +100,10 @@ Tickets and refunds are not in the dataset; they are created by the agent throug
 
 ```bash
 docker compose up -d                       # PostgreSQL on localhost:5432
-pip install -e ".[dev]"
+pip install -e ".[dev,agent]"
 python -m store.download --out data        # ~50 MB, checksum-verified
 python -m store.load_olist --data data     # loads in ~10 s
-python -m pytest -q                        # 30 tests
+python -m pytest -q                        # 39 tests
 ```
 
 **Use it from Claude Desktop or Cursor.** Add this to the MCP config (`claude_desktop_config.json` or `.cursor/mcp.json`):
@@ -106,15 +128,16 @@ python -m ops_mcp.approve approve 9 --by priya
 
 ## Tests
 
-30 tests run in CI against all 99,441 real orders in PostgreSQL:
+39 tests run in CI against all 99,441 real orders in PostgreSQL:
 
 - **Policy rules** (`test_policy.py`): every reason, limit and time window.
 - **Shipment logic** (`test_shipment.py`): late, on time, canceled, not yet shipped.
 - **Through a real MCP client** (`test_mcp_tools.py`, `test_write_tools.py`): amounts match the database, over-limit and injected requests are blocked and audited, there is no approval tool, a human decision is final, and parallel requests create only one refund.
+- **The agent** (`test_agent.py`): answers come from real tool results, another customer's order is blocked before reaching the server, order lists are always the signed-in customer's, a refused refund is followed by a valid one that stays pending, and the server also works as a separate stdio process.
 
 ## Roadmap
 
 - [x] MCP server: order, shipment and policy tools, guarded refunds, tickets, audit log
-- [ ] LangGraph agent that uses these tools, working with more than one model provider
+- [x] LangGraph agent that uses these tools, works with any model provider, with a customer-privacy guard
 - [ ] Evaluation suite: 100 realistic support cases scored in CI (task success, cost, latency)
 - [ ] Hindi/English voice front end on the same tools
