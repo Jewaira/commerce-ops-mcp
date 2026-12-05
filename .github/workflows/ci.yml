@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ops
+          POSTGRES_PASSWORD: ops
+          POSTGRES_DB: store
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ops -d store" --health-interval 3s --health-retries 20
+    env:
+      STORE_DSN: postgresql://ops:ops@localhost:5432/store
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - name: Download the Olist data (checksum-verified) and load all 99,441 orders
+        run: |
+          python -m store.download --out data
+          python -m store.load_olist --data data
+      - name: Tests (policy rules, MCP tools, refunds, concurrency)
+        run: python -m pytest -q
