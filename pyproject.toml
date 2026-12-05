@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "commerce-ops-mcp"
+version = "0.1.0"
+description = "MCP server for e-commerce support: order lookup, shipment tracking, policy search, and refund requests that need human approval."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Jewaira" }]
+license = { text = "MIT" }
+dependencies = [
+    "mcp>=2.3,<3",
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.7",
+    "pandas>=2.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "anyio>=4"]
+
+[project.scripts]
+commerce-ops-mcp = "ops_mcp.server:main"
+
+[tool.setuptools]
+packages = ["ops_mcp", "store"]
+
+[tool.setuptools.package-data]
+ops_mcp = ["refund_policy.md"]
+store = ["schema.sql"]
