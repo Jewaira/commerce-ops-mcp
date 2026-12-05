@@ -1,6 +1,6 @@
 # commerce-ops-mcp
 
-**An AI support agent for an online store, and the MCP server it works through.** The agent looks up orders, tracks shipments, checks the refund policy and opens tickets. It can also *request* refunds, but the policy limits are enforced in code, every refund waits for a human to approve it, and the agent can only see the signed-in customer's own orders.
+**An AI support agent for an online store, by chat or by voice (English, Hindi, Portuguese), and the MCP server it works through.** The agent looks up orders, tracks shipments, checks the refund policy and opens tickets. It can also *request* refunds, but the policy limits are enforced in code, every refund waits for a human to approve it, and the agent can only see the signed-in customer's own orders.
 
 [![CI](https://github.com/Jewaira/commerce-ops-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Jewaira/commerce-ops-mcp/actions/workflows/ci.yml)
 ![MCP](https://img.shields.io/badge/MCP_SDK-2.3-blue)
@@ -18,7 +18,9 @@ This project provides that connection layer as a [Model Context Protocol](https:
 ## Design
 
 ```
- Customer ──► LangGraph agent (agent/)          any model: Claude, GPT, or local via Ollama
+ Customer (voice) ──► voice/  mic → VAD → speech-to-text ─┐        spoken reply ◄── text-to-speech ◄─┐
+                                                           ▼                                         │
+ Customer (chat) ──► LangGraph agent (agent/)          any model: Claude, GPT, or local via Ollama ──┘
                │  model ⇄ tools loop
                │  CustomerScope guard: only this customer's orders and tickets
                ▼
@@ -71,6 +73,27 @@ python -m agent.chat --customer <customer_unique_id> --model anthropic:claude-so
 ```
 
 The tests drive the agent with a **scripted model** that makes exact tool calls, including the bad ones a real model could make (another customer's order, an approval tool, an over-limit refund). This checks the graph, the guard and the database results deterministically and without an API key. How often a *real* model handles support cases correctly is measured by the evaluation suite below.
+
+## Voice
+
+`voice/` puts a phone-style voice front end on the same agent, tools and privacy guard. The browser streams microphone audio over a WebSocket; the server answers with speech.
+
+- **Voice activity detection** (`voice/audio.py`): finds where the customer starts and stops talking from frame energy against a background level it keeps learning, so a noisy room isn't mistaken for speech, a customer who talks straight away is still heard, and an utterance can never run forever. No model needed.
+- **Interruptions (barge-in):** if the customer talks while the agent is thinking or speaking, the agent stops immediately and the browser drops the audio it had queued.
+- **Sentence streaming:** the reply is spoken sentence by sentence, so the first sentence plays while the rest are still being synthesized.
+- **Hindi, English, Portuguese:** the agent replies in the customer's language, and the voice is picked from the reply's script (Devanagari → Hindi voice, including mixed Hindi-English).
+- **Pluggable speech models:** speech-to-text with local Whisper (`faster-whisper`) or any HTTP endpoint that takes a WAV file (for example a Hindi NeMo model like [speech2text-fastapi](https://github.com/Jewaira/speech2text-fastapi)); text-to-speech with Microsoft Edge neural voices (`hi-IN`, `en-IN`, `pt-BR`).
+- **Where the time goes:** every turn reports speech-to-text, agent and time-to-first-audio in milliseconds.
+
+```bash
+pip install -e ".[agent,providers,voice,speech]"
+export VOICE_MODEL=ollama:qwen2.5:7b          # or anthropic:claude-sonnet-5-5
+export VOICE_STT=whisper:small                # or http://localhost:8000/transcribe
+uvicorn voice.server:app --port 8080
+# open http://localhost:8080/?customer=<customer_unique_id>, press Start, and talk
+```
+
+The tests run the real server, WebSocket protocol, VAD, barge-in, agent, guard and database, with stand-in speech models (real Whisper and Edge voices need a model download or internet). Real-voice latency numbers will be added after testing with a microphone.
 
 ## Evaluation
 
@@ -142,10 +165,10 @@ Tickets and refunds are not in the dataset; they are created by the agent throug
 
 ```bash
 docker compose up -d                       # PostgreSQL on localhost:5432
-pip install -e ".[dev,agent]"
+pip install -e ".[dev,agent,voice]"
 python -m store.download --out data        # ~50 MB, checksum-verified
 python -m store.load_olist --data data     # loads in ~10 s
-python -m pytest -q                        # 50 tests
+python -m pytest -q                        # 66 tests
 ```
 
 **Use it from Claude Desktop or Cursor.** Add this to the MCP config (`claude_desktop_config.json` or `.cursor/mcp.json`):
@@ -170,13 +193,14 @@ python -m ops_mcp.approve approve 9 --by priya
 
 ## Tests
 
-50 tests run in CI against all 99,441 real orders in PostgreSQL:
+66 tests run in CI against all 99,441 real orders in PostgreSQL:
 
 - **Policy rules** (`test_policy.py`): every reason, limit and time window.
 - **Shipment logic** (`test_shipment.py`): late, on time, canceled, not yet shipped.
 - **Through a real MCP client** (`test_mcp_tools.py`, `test_write_tools.py`): amounts match the database, over-limit and injected requests are blocked and audited, there is no approval tool, a human decision is final, and parallel requests create only one refund.
 - **The agent** (`test_agent.py`): answers come from real tool results, another customer's order is blocked before reaching the server, order lists are always the signed-in customer's, a refused refund is followed by a valid one that stays pending, and the server also works as a separate stdio process.
 - **The evaluation suite** (`test_evals.py`): the 100 cases are deterministic and use 95 different real orders; a correct agent scores 100%; each broken agent fails exactly the categories its flaw affects; invented day counts and "refund processed" claims are detected.
+- **Voice** (`test_voice.py`): the VAD finds each utterance and ignores clicks and steady noise; a full spoken turn over a real WebSocket; a Hindi question gets a Hindi voice; interrupting the agent stops it mid-answer; the privacy guard still applies by voice.
 
 ## Roadmap
 
@@ -184,4 +208,5 @@ python -m ops_mcp.approve approve 9 --by priya
 - [x] LangGraph agent that uses these tools, works with any model provider, with a customer-privacy guard
 - [x] Evaluation suite: 100 cases from real orders, deterministic graders, validated against known-good and known-bad agents
 - [ ] Scores for real models (a hosted model and a free local one), with cost and latency
-- [ ] Hindi/English voice front end on the same tools
+- [x] Hindi/English/Portuguese voice front end on the same tools, with interruptions
+- [ ] Real-voice latency measurements (Whisper + Edge voices) with a microphone
