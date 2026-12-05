@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Store support: voice</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; color: #1d1d1f; }
+  h1 { font-size: 1.3rem; margin-bottom: .2rem; }
+  .sub { color: #666; margin-top: 0; }
+  button { font-size: 1rem; padding: .6rem 1.2rem; border-radius: 8px; border: 1px solid #ccc; cursor: pointer; }
+  #status { margin: 1rem 0; font-weight: 600; }
+  #log { border-top: 1px solid #eee; }
+  .row { padding: .6rem 0; border-bottom: 1px solid #f0f0f0; }
+  .you { color: #0a58ca; } .agent { color: #1d1d1f; } .meta { color: #888; font-size: .8rem; }
+</style>
+</head>
+<body>
+<h1>Store support, by voice</h1>
+<p class="sub">Speak in English, Hindi or Portuguese. You can interrupt the agent at any time.</p>
+<button id="start">Start</button> <button id="stop" disabled>Stop</button>
+<div id="status">Not connected</div>
+<div id="log"></div>
+
+<script>
+const customer = new URLSearchParams(location.search).get("customer") || "";
+const $ = (id) => document.getElementById(id);
+let ws, ctx, stream, node, playing = null, queue = [], pendingMeta = null;
+
+// AudioWorklet: mono, resampled to 16 kHz, 20 ms PCM16 frames.
+const worklet = `
+class Mic extends AudioWorkletProcessor {
+  constructor() { super(); this.ratio = sampleRate / 16000; this.acc = []; this.pos = 0; }
+  process(inputs) {
+    const ch = inputs[0][0]; if (!ch) return true;
+    for (; this.pos < ch.length; this.pos += this.ratio) this.acc.push(ch[Math.floor(this.pos)]);
+    this.pos -= ch.length;
+    while (this.acc.length >= 320) {
+      const f = this.acc.splice(0, 320), pcm = new Int16Array(320);
+      for (let i = 0; i < 320; i++) pcm[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
+      this.port.postMessage(pcm.buffer, [pcm.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor("mic", Mic);`;
+
+function add(cls, text) {
+  const d = document.createElement("div"); d.className = "row " + cls; d.textContent = text; $("log").prepend(d);
+}
+
+async function playNext() {
+  if (playing || !queue.length) return;
+  const buf = await ctx.decodeAudioData(queue.shift());
+  playing = ctx.createBufferSource(); playing.buffer = buf; playing.connect(ctx.destination);
+  playing.onended = () => { playing = null; playNext(); };
+  playing.start();
+}
+
+function stopAudio() {
+  queue = [];
+  if (playing) { playing.onended = null; playing.stop(); playing = null; }
+}
+
+$("start").onclick = async () => {
+  ctx = new AudioContext();
+  stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: "application/javascript" })));
+  node = new AudioWorkletNode(ctx, "mic");
+  ctx.createMediaStreamSource(stream).connect(node);
+
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?customer=${encodeURIComponent(customer)}`);
+  ws.binaryType = "arraybuffer";
+  node.port.onmessage = (e) => { if (ws.readyState === 1) ws.send(e.data); };
+  ws.onmessage = (e) => {
+    if (typeof e.data !== "string") { queue.push(e.data); playNext(); return; }
+    const ev = JSON.parse(e.data);
+    if (ev.type === "ready") $("status").textContent = `Listening (signed in, ${ev.orders} order(s))`;
+    if (ev.type === "speech_started") $("status").textContent = "Hearing you…";
+    if (ev.type === "speech_ended") $("status").textContent = "Thinking…";
+    if (ev.type === "stop_audio") stopAudio();
+    if (ev.type === "transcript" && ev.text) add("you", "You: " + ev.text);
+    if (ev.type === "reply") { add("agent", "Agent: " + ev.text); $("status").textContent = "Speaking…"; }
+    if (ev.type === "turn_done") {
+      const m = ev.metrics;
+      add("meta", `speech-to-text ${m.stt_ms.toFixed(0)} ms · agent ${m.agent_ms.toFixed(0)} ms · first audio after ${m.first_audio_ms.toFixed(0)} ms`);
+      $("status").textContent = "Listening";
+    }
+    if (ev.type === "error") $("status").textContent = "Error: " + ev.message;
+  };
+  ws.onclose = () => { $("status").textContent = "Disconnected"; };
+  $("start").disabled = true; $("stop").disabled = false;
+};
+
+$("stop").onclick = () => {
+  ws && ws.close(); stream && stream.getTracks().forEach((t) => t.stop()); ctx && ctx.close();
+  stopAudio(); $("start").disabled = false; $("stop").disabled = true;
+};
+</script>
+</body>
+</html>
