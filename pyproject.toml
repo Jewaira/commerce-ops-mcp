@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "commerce-ops-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "MCP server for e-commerce support: order lookup, shipment tracking, policy search, and refund requests that need human approval."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -30,7 +30,7 @@ dev = ["pytest>=8", "anyio>=4"]
 commerce-ops-mcp = "ops_mcp.server:main"
 
 [tool.setuptools]
-packages = ["ops_mcp", "store", "agent"]
+packages = ["ops_mcp", "store", "agent", "evals"]
 
 [tool.setuptools.package-data]
 ops_mcp = ["refund_policy.md"]

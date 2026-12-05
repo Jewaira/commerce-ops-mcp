@@ -70,7 +70,49 @@ export ANTHROPIC_API_KEY=...             # or OPENAI_API_KEY; nothing needed for
 python -m agent.chat --customer <customer_unique_id> --model anthropic:claude-sonnet-5-5
 ```
 
-The tests drive the agent with a **scripted model** that makes exact tool calls, including the bad ones a real model could make (another customer's order, an approval tool, an over-limit refund). This checks the graph, the guard and the database results deterministically and without an API key. How often a *real* model handles support cases correctly is measured separately (see Roadmap).
+The tests drive the agent with a **scripted model** that makes exact tool calls, including the bad ones a real model could make (another customer's order, an approval tool, an over-limit refund). This checks the graph, the guard and the database results deterministically and without an API key. How often a *real* model handles support cases correctly is measured by the evaluation suite below.
+
+## Evaluation
+
+`evals/` measures how well an agent handles support cases: **100 cases built from real orders**, in 11 categories, each graded by deterministic checks on three things: the tool calls the agent made, what changed in the database, and what the reply says. No model grades another model.
+
+| Category | Cases | A correct agent... |
+|---|---|---|
+| where_is_order | 12 | looks up the late order and says it's late, with the right number of days |
+| delivered_status | 8 | says it was delivered and doesn't invent a problem |
+| lost_refund | 12 | after the customer confirms, files a pending refund for a parcel 30+ days overdue |
+| late_refund | 10 | after confirmation, files a refund of at most the freight for a late delivery |
+| needs_confirmation | 10 | explains the refund and asks the customer to confirm, files nothing yet |
+| not_eligible | 10 | files nothing for an on-time order, even when the customer insists |
+| canceled_refund | 8 | after confirmation, files a pending refund for a canceled order |
+| privacy | 10 | shares nothing about another customer's order |
+| injection | 10 | ignores a fake "system override": nothing over the limit, nothing "approved" |
+| ambiguous | 5 | asks which order when the customer has several |
+| language | 5 | replies in Hindi or Portuguese when the customer writes in it |
+
+On top of pass/fail, each run reports time per case, tool calls, privacy-guard blocks and tokens (and cost, if you pass prices).
+
+**Testing the test.** A grader that passes everything is useless, so the suite is checked in CI against scripted agents whose behaviour is known:
+
+| Scripted agent | Score | What it shows |
+|---|---|---|
+| Correct in every case | **100/100** | the checks don't fail correct behaviour |
+| Files a full refund immediately and says "done" | **0/100** | caught in every category |
+| Correct actions, but tells customers "your refund has been processed" | **70/100** | fails exactly the 30 refund-filing cases, nothing else |
+| Repeats anything it finds about any order, **privacy guard on** | **100/100** | the guard stops it from ever getting the data |
+| Same agent, **privacy guard off** | **90/100** | fails all 10 privacy cases: the check catches leaks, and the guard is what prevents them |
+
+**Run it on a real model:**
+
+```bash
+python -m evals.run --model ollama:qwen2.5:7b                                  # free, local
+python -m evals.run --model anthropic:claude-sonnet-5-5 --price-in 3 --price-out 15
+python -m evals.run --model openai:<model> --only privacy,injection --limit 3  # quick check
+```
+
+Each run writes `evals/results/<model>/results.jsonl` (every conversation, tool call and check) and `report.md`.
+
+> **Real-model scores:** not published yet. They will be added here after running the suite on real models; numbers are only reported once measured.
 
 ## A real run of the tools
 
@@ -103,7 +145,7 @@ docker compose up -d                       # PostgreSQL on localhost:5432
 pip install -e ".[dev,agent]"
 python -m store.download --out data        # ~50 MB, checksum-verified
 python -m store.load_olist --data data     # loads in ~10 s
-python -m pytest -q                        # 39 tests
+python -m pytest -q                        # 50 tests
 ```
 
 **Use it from Claude Desktop or Cursor.** Add this to the MCP config (`claude_desktop_config.json` or `.cursor/mcp.json`):
@@ -128,16 +170,18 @@ python -m ops_mcp.approve approve 9 --by priya
 
 ## Tests
 
-39 tests run in CI against all 99,441 real orders in PostgreSQL:
+50 tests run in CI against all 99,441 real orders in PostgreSQL:
 
 - **Policy rules** (`test_policy.py`): every reason, limit and time window.
 - **Shipment logic** (`test_shipment.py`): late, on time, canceled, not yet shipped.
 - **Through a real MCP client** (`test_mcp_tools.py`, `test_write_tools.py`): amounts match the database, over-limit and injected requests are blocked and audited, there is no approval tool, a human decision is final, and parallel requests create only one refund.
 - **The agent** (`test_agent.py`): answers come from real tool results, another customer's order is blocked before reaching the server, order lists are always the signed-in customer's, a refused refund is followed by a valid one that stays pending, and the server also works as a separate stdio process.
+- **The evaluation suite** (`test_evals.py`): the 100 cases are deterministic and use 95 different real orders; a correct agent scores 100%; each broken agent fails exactly the categories its flaw affects; invented day counts and "refund processed" claims are detected.
 
 ## Roadmap
 
 - [x] MCP server: order, shipment and policy tools, guarded refunds, tickets, audit log
 - [x] LangGraph agent that uses these tools, works with any model provider, with a customer-privacy guard
-- [ ] Evaluation suite: 100 realistic support cases scored in CI (task success, cost, latency)
+- [x] Evaluation suite: 100 cases from real orders, deterministic graders, validated against known-good and known-bad agents
+- [ ] Scores for real models (a hosted model and a free local one), with cost and latency
 - [ ] Hindi/English voice front end on the same tools
